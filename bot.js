@@ -10,7 +10,12 @@ const DATOS_FILE = process.env.DATA_FILE || './tareas.json';
 const HORA_AVISO = 20;
 const MINUTO_AVISO = 0;
 
-// Robos que avisan a las 20:00 cada 7 días
+// Sesión de juego: empieza a las HORA_AVISO (20:00) y termina a las HORA_FIN_SESION (12:00) del día siguiente
+const HORA_FIN_SESION = 12;
+
+// Robos de 7 días. Cada uno avisa 2 veces:
+//  1) a las 20:00 de la sesión en la que se acaba el cooldown
+//  2) a la hora exacta en la que se acaba (la misma hora a la que se tiró, 7 días después)
 const ROBOS = {
     gun: 7,
     mecanico: 7,
@@ -127,6 +132,54 @@ function formatearHora(ms) {
     return `${p.day}/${p.month} ${p.hour}:${p.minute}`;
 }
 
+// ---------- Horas de Madrid (respetan el cambio de hora de verano/invierno) ----------
+function partesMadrid(ms) {
+    const p = {};
+    new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Europe/Madrid',
+        hourCycle: 'h23',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit'
+    }).formatToParts(new Date(ms)).forEach(x => {
+        p[x.type] = x.value;
+    });
+    return { y: +p.year, mo: +p.month, d: +p.day, h: +p.hour, mi: +p.minute, s: +p.second };
+}
+
+// Diferencia (ms) entre la hora de Madrid y UTC en ese instante
+function offsetMadrid(ms) {
+    const p = partesMadrid(ms);
+    const comoUTC = Date.UTC(p.y, p.mo - 1, p.d, p.h, p.mi, p.s);
+    return comoUTC - Math.floor(ms / 1000) * 1000;
+}
+
+// Convierte una fecha y hora del reloj de Madrid a milisegundos
+function madridAMs(y, mo, d, h, mi, s = 0) {
+    const comoUTC = Date.UTC(y, mo - 1, d, h, mi, s);
+    let ms = comoUTC - offsetMadrid(comoUTC);
+    ms = comoUTC - offsetMadrid(ms); // corrige si el cambio de hora cae en medio
+    return ms;
+}
+
+// Suma N días manteniendo la MISMA hora del reloj de Madrid
+function sumarDiasMadrid(ms, dias) {
+    const p = partesMadrid(ms);
+    return madridAMs(p.y, p.mo, p.d + dias, p.h, p.mi, p.s);
+}
+
+// Primer aviso: las 20:00 de la sesión en la que cae "proximo"
+//  - si cae antes de las 12:00, la sesión empezó a las 20:00 del día anterior
+//  - si cae a las 12:00 o más tarde, el aviso es a las 20:00 de ese mismo día
+function aviso1De(proximo) {
+    const p = partesMadrid(proximo);
+    const dia = p.h < HORA_FIN_SESION ? p.d - 1 : p.d;
+    return madridAMs(p.y, p.mo, dia, HORA_AVISO, MINUTO_AVISO);
+}
+
 // ================== ALMACENAMIENTO PERSISTENTE (UPSTASH REDIS) ==================
 // Si defines UPSTASH_REDIS_REST_URL y UPSTASH_REDIS_REST_TOKEN, los datos se guardan
 // en Upstash y sobreviven a los reinicios de Render. Si no, se usa el archivo local.
@@ -135,7 +188,7 @@ const UPSTASH_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN;
 const USA_UPSTASH = Boolean(UPSTASH_URL && UPSTASH_TOKEN);
 const CLAVE_REDIS = 'tareas';
 
-let DATOS = { usuarios: {} };
+let DATOS = { usuarios: {}, robos: {} };
 let colaGuardado = Promise.resolve();
 
 async function upstash(comando) {
@@ -153,8 +206,12 @@ async function upstash(comando) {
     return json.result;
 }
 
+// Estructura: { usuarios: { id: { cosecha, duplicado... } }, robos: { gun: {...}, weedrun: {...} } }
+// Los robos y temporizadores son COMPARTIDOS por todo el servidor.
+// Cosecha y duplicados siguen siendo de cada usuario.
 function normalizarDatos(d) {
     const usuarios = (d && d.usuarios) || {};
+    const robos = (d && d.robos) || {};
 
     for (const misRobos of Object.values(usuarios)) {
         for (const [viejo, nuevo] of Object.entries(RENOMBRES)) {
@@ -165,7 +222,50 @@ function normalizarDatos(d) {
         }
     }
 
-    return { usuarios };
+    // Migración: los robos que estaban guardados por usuario pasan a la lista compartida
+    // (si dos personas tenían el mismo robo, se queda el más reciente)
+    for (const [userId, misRobos] of Object.entries(usuarios)) {
+        for (const nombre of [...Object.keys(ROBOS), ...Object.keys(TEMPORIZADORES)]) {
+            const r = misRobos[nombre];
+            if (!r) continue;
+            delete misRobos[nombre];
+
+            let nuevo;
+            if (esRobo(nombre)) {
+                let tirado = r.tirado;
+                if (!tirado && r.ultima) {
+                    const [y, m, dd] = r.ultima.split('-').map(Number);
+                    tirado = madridAMs(y, m, dd, 12, 0);
+                }
+                if (!tirado) tirado = Date.now();
+
+                const proximo = sumarDiasMadrid(tirado, ROBOS[nombre]);
+                nuevo = {
+                    tirado,
+                    proximo,
+                    aviso1: aviso1De(proximo),
+                    aviso1Enviado: false,
+                    exactoEnviado: false,
+                    activa: Boolean(r.activa),
+                    canal: r.canal,
+                    por: userId
+                };
+            } else {
+                nuevo = {
+                    tirado: r.proximo ? r.proximo - TEMPORIZADORES[nombre] : 0,
+                    proximo: r.proximo,
+                    activa: Boolean(r.activa),
+                    canal: r.canal,
+                    por: userId
+                };
+            }
+
+            const actual = robos[nombre];
+            if (!actual || (nuevo.tirado || 0) > (actual.tirado || 0)) robos[nombre] = nuevo;
+        }
+    }
+
+    return { usuarios, robos };
 }
 
 // Se llama UNA vez al arrancar, antes de conectar el bot
@@ -183,7 +283,7 @@ async function cargarInicial() {
         if (e.code !== 'ENOENT') {
             console.error('[datos] Error cargando datos:', e.message);
         }
-        DATOS = { usuarios: {} };
+        DATOS = { usuarios: {}, robos: {} };
     }
 }
 
@@ -253,59 +353,60 @@ function iniciarBot() {
     console.log(`¡CONECTADO CON ÉXITO! Bot logueado como: ${client.user.tag}`);
     console.log(`Archivo de datos: ${DATOS_FILE}`);
 
-    // ============ AVISOS DE ROBOS CADA 7 DÍAS A LAS 20:00 ============
-    let ultimoAviso = null;
-
+    // ============ AVISOS DE ROBOS DE 7 DÍAS ============
+    // Aviso 1: a las 20:00 de la sesión (20:00 -> 12:00) en la que se acaba el cooldown
+    // Aviso 2: a la hora exacta en la que se acaba (la misma hora a la que se tiró)
     setInterval(async () => {
         try {
-            const ahora = ahoraMadrid();
-            const hoy = hoyStr();
-
-            const esHora = ahora.getHours() === HORA_AVISO &&
-                ahora.getMinutes() === MINUTO_AVISO;
-
-            if (!esHora || ultimoAviso === hoy) return;
-            ultimoAviso = hoy;
-
             const datos = cargarDatos();
-            const porCanal = {};
-            let cambios = false;
+            const ahora = Date.now();
+            const pendientes = [];
 
-            for (const misRobos of Object.values(datos.usuarios)) {
-                for (const [nombre, r] of Object.entries(misRobos)) {
-                    if (!esRobo(nombre) || !r.activa || !r.canal) continue;
-                    if (diasEntre(r.ultima, hoy) < ROBOS[nombre]) continue;
+            for (const nombre of Object.keys(ROBOS)) {
+                const r = datos.robos[nombre];
+                if (!r || !r.activa || !r.canal || !r.proximo) continue;
 
-                    (porCanal[r.canal] = porCanal[r.canal] || new Set()).add(nombre);
+                const toca1 = !r.aviso1Enviado && ahora >= r.aviso1;      // 20:00 de la sesión
+                const toca2 = !r.exactoEnviado && ahora >= r.proximo;     // hora exacta del cooldown
 
-                    r.activa = false;
-                    cambios = true;
+                if (toca1) r.aviso1Enviado = true;
+                if (toca2) r.exactoEnviado = true;
+
+                // Si los dos tocan a la vez (el bot estuvo apagado), solo se manda uno
+                if (toca2) {
+                    pendientes.push({ nombre, canalId: r.canal, contenido: `Ya puedes hacer el ${nombre} @everyone` });
+                } else if (toca1) {
+                    pendientes.push({ nombre, canalId: r.canal, contenido: `Hoy tienes que hacer el ${nombre} @everyone` });
                 }
+
+                // Cuando han salido los dos avisos, el robo queda libre
+                if (r.aviso1Enviado && r.exactoEnviado) r.activa = false;
             }
 
-            if (cambios) guardarDatos(datos);
+            if (pendientes.length === 0) return;
 
-            for (const [canalId, nombres] of Object.entries(porCanal)) {
-                for (const nombre of Object.keys(ROBOS).filter(n => nombres.has(n))) {
-                    try {
-                        await enviarACanal(canalId, {
-                            content: `Hoy tienes que hacer el ${nombre} @everyone`,
-                            allowedMentions: { parse: ['everyone'] }
-                        });
-                    } catch (e) {
-                        console.error(`No pude avisar en el canal ${canalId}:`, e.message);
-                    }
+            guardarDatos(datos);
 
-                    await esperar(1000);
+            for (const { nombre, canalId, contenido } of pendientes) {
+                try {
+                    await enviarACanal(canalId, {
+                        content: contenido,
+                        allowedMentions: { parse: ['everyone'] }
+                    });
+                    console.log(`[aviso] ${nombre}: ${contenido}`);
+                } catch (e) {
+                    console.error(`No pude avisar en el canal ${canalId}:`, e.message);
                 }
+
+                await esperar(1000);
             }
         } catch (e) {
             console.error('[intervalo robos] Error:', e);
         }
-    }, 20000);
+    }, 10000);
 
     // ============ AVISO DE TEMPORIZADORES ============
-    // Mercachifle y Bigtoni: etiqueta al usuario
+    // Mercachifle y Bigtoni: etiqueta a quien lo tiró
     // Weedrun: etiqueta a @everyone
     setInterval(async () => {
         try {
@@ -313,21 +414,19 @@ function iniciarBot() {
             const ahora = Date.now();
             const pendientes = [];
 
-            for (const [userId, misRobos] of Object.entries(datos.usuarios)) {
-                for (const nombre of Object.keys(TEMPORIZADORES)) {
-                    const r = misRobos[nombre];
+            for (const nombre of Object.keys(TEMPORIZADORES)) {
+                const r = datos.robos[nombre];
 
-                    if (!r || !r.activa || !r.proximo || !r.canal) continue;
-                    if (ahora < r.proximo) continue;
+                if (!r || !r.activa || !r.proximo || !r.canal) continue;
+                if (ahora < r.proximo) continue;
 
-                    r.activa = false;
+                r.activa = false;
 
-                    pendientes.push({
-                        userId,
-                        nombre,
-                        canalId: r.canal
-                    });
-                }
+                pendientes.push({
+                    userId: r.por,
+                    nombre,
+                    canalId: r.canal
+                });
             }
 
             if (pendientes.length === 0) return;
@@ -336,9 +435,9 @@ function iniciarBot() {
 
             for (const { userId, nombre, canalId } of pendientes) {
                 try {
-                    if (nombre === 'weedrun') {
+                    if (nombre === 'weedrun' || !userId) {
                         await enviarACanal(canalId, {
-                            content: 'Ya puedes hacer el weedrun @everyone',
+                            content: `Ya puedes hacer el ${nombre} @everyone`,
                             allowedMentions: { parse: ['everyone'] }
                         });
                     } else {
@@ -347,7 +446,7 @@ function iniciarBot() {
                             allowedMentions: { users: [userId] }
                         });
                     }
-                    console.log(`[aviso] ${nombre} enviado a ${userId}`);
+                    console.log(`[aviso] ${nombre} enviado`);
                 } catch (e) {
                     console.error(`No pude avisar del ${nombre} en el canal ${canalId}:`, e.message);
                 }
@@ -471,51 +570,45 @@ client.on('messageCreate', (message) => {
 \`!duplicado2h\` - Para el duplicado de 2 horas
 
 **📊 OTROS COMANDOS**
-\`!robos\` - Muestra el estado de todos tus robos y sus cooldowns.
+\`!robos\` - Muestra el estado de todos los robos y sus cooldowns.
 \`!clear nombre\` - Cancela el temporizador de un robo.
 
             `);
         }
 
-        // !ROBOS
+        // !ROBOS (compartido: salen los robos de todo el servidor)
         if (cmd === 'robos') {
             const datos = cargarDatos();
-            const misRobos = datos.usuarios[userId] || {};
-            const hoy = hoyStr();
+            const robos = datos.robos || {};
+            const ahora = Date.now();
 
             const lineas = Object.keys(ROBOS).map(nombre => {
-                const r = misRobos[nombre];
+                const r = robos[nombre];
                 const hora = r && r.tirado
                     ? ` | tirado ${formatearHora(r.tirado)}`
                     : '';
 
-                if (!r || !r.activa) {
+                if (!r || !r.activa || !r.proximo || ahora >= r.proximo) {
                     return `✅ ${nombre}: Disponible${hora}`;
                 }
 
-                const d = diasEntre(r.ultima, hoy);
-
-                if (d >= ROBOS[nombre]) {
-                    return `✅ ${nombre}: Disponible${hora}`;
-                }
-
-                const faltan = ROBOS[nombre] - d;
+                const faltan = Math.ceil((r.proximo - ahora) / 86400000);
 
                 return `❌ ${nombre}: CD ${faltan} ${faltan === 1 ? 'día' : 'días'}${hora}`;
             });
 
             // Temporizadores de horas
             for (const [nombre, dur] of Object.entries(TEMPORIZADORES)) {
-                const t = misRobos[nombre];
+                const t = robos[nombre];
 
                 const horaT = t && t.proximo
                     ? ` | tirado ${formatearHora(t.proximo - dur)}`
                     : '';
 
-                if (!t || !t.activa || !t.proximo || Date.now() >= t.proximo) {
+                if (!t || !t.activa || !t.proximo || ahora >= t.proximo) {
                     lineas.push(`✅ ${nombre}: Disponible${horaT}`);
                 } else {
-                    lineas.push(`❌ ${nombre}: CD ${formatearTiempo(t.proximo - Date.now())}${horaT}`);
+                    lineas.push(`❌ ${nombre}: CD ${formatearTiempo(t.proximo - ahora)}${horaT}`);
                 }
             }
 
@@ -537,15 +630,17 @@ client.on('messageCreate', (message) => {
             }
 
             const datos = cargarDatos();
-            const misRobos = datos.usuarios[userId] || {};
 
-            if (!misRobos[nombre] || !misRobos[nombre].activa) {
+            // Robos y temporizadores son compartidos; cosecha y duplicados son de cada usuario
+            const r = (esRobo(nombre) || esTemporizador(nombre))
+                ? datos.robos[nombre]
+                : (datos.usuarios[userId] || {})[nombre];
+
+            if (!r || !r.activa) {
                 return message.reply(`${nombre} ya estaba parado`);
             }
 
-            misRobos[nombre].activa = false;
-            datos.usuarios[userId] = misRobos;
-
+            r.activa = false;
             guardarDatos(datos);
 
             return message.reply(
@@ -578,21 +673,22 @@ client.on('messageCreate', (message) => {
             return message.reply(`${yaActivo ? 'Reinicio el contador. ' : ''}${conf.inicio}`);
         }
 
-        // !MERCACHIFLE, !BIGTONI, !WEEDRUN
+        // !MERCACHIFLE, !BIGTONI, !WEEDRUN (compartidos por todo el servidor)
         if (esTemporizador(cmd)) {
             const datos = cargarDatos();
-            const misRobos = datos.usuarios[userId] || {};
 
-            const yaActivo = misRobos[cmd] && misRobos[cmd].activa;
+            const yaActivo = datos.robos[cmd] && datos.robos[cmd].activa;
             const horas = TEMPORIZADORES[cmd] / 3600000;
+            const ahora = Date.now();
 
-            misRobos[cmd] = {
-                proximo: Date.now() + TEMPORIZADORES[cmd],
+            datos.robos[cmd] = {
+                tirado: ahora,
+                proximo: ahora + TEMPORIZADORES[cmd],
                 activa: true,
-                canal: message.channel.id
+                canal: message.channel.id,
+                por: userId
             };
 
-            datos.usuarios[userId] = misRobos;
             const ok = guardarDatos(datos);
 
             if (!ok) {
@@ -604,21 +700,28 @@ client.on('messageCreate', (message) => {
                 : `En ${horas} horas exactas te aviso para el ${cmd}. Cuando lo vuelvas a hacer tira !${cmd} otra vez para reiniciar el contador.`);
         }
 
-        // !GUN, !MECANICO, !YATE, ETC.
+        // !GUN, !MECANICO, !YATE, ETC. (compartidos por todo el servidor)
         if (esRobo(cmd)) {
             const datos = cargarDatos();
-            const misRobos = datos.usuarios[userId] || {};
 
-            const yaActivo = misRobos[cmd] && misRobos[cmd].activa;
+            // "En marcha" = activo y todavía dentro del cooldown
+            const previo = datos.robos[cmd];
+            const yaActivo = previo && previo.activa && Date.now() < previo.proximo;
 
-            misRobos[cmd] = {
-                ultima: hoyStr(),
-                tirado: Date.now(),
+            const tirado = Date.now();
+            const proximo = sumarDiasMadrid(tirado, ROBOS[cmd]);
+
+            datos.robos[cmd] = {
+                tirado,
+                proximo,
+                aviso1: aviso1De(proximo),
+                aviso1Enviado: false,
+                exactoEnviado: false,
                 activa: true,
-                canal: message.channel.id
+                canal: message.channel.id,
+                por: userId
             };
 
-            datos.usuarios[userId] = misRobos;
             const ok = guardarDatos(datos);
 
             if (!ok) {
