@@ -497,9 +497,9 @@ function iniciarBot() {
                 const horas = (n * conf.cadaMs) / 3600000;
 
                 let mensaje;
-                if (esUltimo && conf.everyoneAlFinal) {
+                if (nombre === 'cosecha') {
                     mensaje = {
-                        content: `@everyone Último aviso ${conf.de} (${n}/${conf.veces}, han pasado ${horas}h)`,
+                        content: `@everyone Aviso ${n}/${conf.veces} para ir a cosechar (han pasado ${horas}h)`,
                         allowedMentions: { parse: ['everyone'] }
                     };
                 } else if (conf.veces > 1) {
