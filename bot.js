@@ -809,6 +809,21 @@ if (client.rest && client.rest.on) {
         ? `[discord] Token encontrado (${token.length} caracteres). Conectando...`
         : '[discord] ERROR: no hay token. Falta la variable DISCORD_TOKEN o TOKEN en Render > Environment.');
 
+    // Prueba directa: ¿responde Discord desde esta IP?
+    try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 15000);
+        const r = await fetch('https://discord.com/api/v10/gateway', { signal: ctrl.signal });
+        clearTimeout(t);
+        const cuerpo = (await r.text()).replace(/\s+/g, ' ').slice(0, 150);
+        console.log(`[discord] Prueba de red: HTTP ${r.status} -> ${cuerpo}`);
+        if (r.status === 429 || r.status === 403) {
+            console.error('[discord] Discord está BLOQUEANDO/LIMITANDO la IP de Render. Espera un rato sin redesplegar.');
+        }
+    } catch (e) {
+        console.error('[discord] Prueba de red FALLÓ (sin respuesta de Discord en 15s):', e.message);
+    }
+
     // Aviso si tarda demasiado en conectar
     setTimeout(() => {
         if (!iniciado) {
