@@ -786,7 +786,40 @@ client.on('messageCreate', (message) => {
 });
 
 // ================== INICIO ==================
+// ================== DIAGNÓSTICO DE CONEXIÓN ==================
+client.on('shardError', (e) => console.error('[discord] shardError:', e.message));
+client.on('shardDisconnect', (ev, id) => console.error(`[discord] shard ${id} desconectado (código ${ev && ev.code})`));
+client.on('shardReconnecting', (id) => console.log(`[discord] shard ${id} reconectando...`));
+client.on('invalidated', () => console.error('[discord] sesión invalidada'));
+client.on('warn', (m) => console.warn('[discord] warn:', m));
+client.on('debug', (m) => {
+    if (/heartbeat/i.test(m)) return;
+    console.log('[discord debug]', String(m).slice(0, 200));
+});
+if (client.rest && client.rest.on) {
+    client.rest.on('rateLimited', (i) => console.warn(`[discord] RATE LIMIT en ${i.route}, espera ${i.timeToReset}ms`));
+    client.rest.on('invalidRequestWarning', (i) => console.warn('[discord] peticiones inválidas:', i.count));
+}
+
 (async () => {
     await cargarInicial();
-    await client.login(process.env.DISCORD_TOKEN || process.env.TOKEN);
+
+    const token = process.env.DISCORD_TOKEN || process.env.TOKEN;
+    console.log(token
+        ? `[discord] Token encontrado (${token.length} caracteres). Conectando...`
+        : '[discord] ERROR: no hay token. Falta la variable DISCORD_TOKEN o TOKEN en Render > Environment.');
+
+    // Aviso si tarda demasiado en conectar
+    setTimeout(() => {
+        if (!iniciado) {
+            console.error('[discord] Llevo 60s sin conectar con Discord. Posible rate limit / bloqueo de IP de Render o token incorrecto.');
+        }
+    }, 60000);
+
+    try {
+        await client.login(token);
+        console.log('[discord] login() terminó correctamente');
+    } catch (e) {
+        console.error('[discord] FALLO EN LOGIN:', e.message);
+    }
 })();
