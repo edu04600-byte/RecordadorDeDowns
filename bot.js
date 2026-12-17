@@ -64,6 +64,21 @@ const ALIAS = {
     cosechado: 'cosecha'
 };
 
+// ================== MISIONES (servidor nuevo, completamente aparte) ==================
+// Son PERSONALES: cada miembro tiene las suyas.
+// El cooldown real es de 22 horas, pero el aviso sale a las 21h 30min y etiqueta a quien la tiró (1 sola vez).
+const MISIONES = ['setas', 'casa', 'bici', 'carrera', 'farmacia', 'tumbas', 'rabino'];
+const MISION_COOLDOWN_MS = 22 * 60 * 60 * 1000;
+const MISION_AVISO_MS = (21 * 60 + 30) * 60 * 1000;
+
+// ID del servidor nuevo. Si lo pones, las misiones SOLO funcionan en ese servidor
+// (y allí !comandos enseña solo las misiones). Si lo dejas vacío, funcionan en todos.
+const SERVIDOR_MISIONES = '';
+
+function misionesPermitidas(message) {
+    return !SERVIDOR_MISIONES || Boolean(message.guild && message.guild.id === SERVIDOR_MISIONES);
+}
+
 // Nombres antiguos
 const RENOMBRES = {
     robo1: 'gun',
@@ -188,7 +203,7 @@ const UPSTASH_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN;
 const USA_UPSTASH = Boolean(UPSTASH_URL && UPSTASH_TOKEN);
 const CLAVE_REDIS = 'tareas';
 
-let DATOS = { usuarios: {}, robos: {} };
+let DATOS = { usuarios: {}, robos: {}, misiones: {} };
 let colaGuardado = Promise.resolve();
 
 async function upstash(comando) {
@@ -212,6 +227,7 @@ async function upstash(comando) {
 function normalizarDatos(d) {
     const usuarios = (d && d.usuarios) || {};
     const robos = (d && d.robos) || {};
+    const misiones = (d && d.misiones) || {};
 
     for (const misRobos of Object.values(usuarios)) {
         for (const [viejo, nuevo] of Object.entries(RENOMBRES)) {
@@ -265,7 +281,7 @@ function normalizarDatos(d) {
         }
     }
 
-    return { usuarios, robos };
+    return { usuarios, robos, misiones };
 }
 
 // Se llama UNA vez al arrancar, antes de conectar el bot
@@ -283,7 +299,7 @@ async function cargarInicial() {
         if (e.code !== 'ENOENT') {
             console.error('[datos] Error cargando datos:', e.message);
         }
-        DATOS = { usuarios: {}, robos: {} };
+        DATOS = { usuarios: {}, robos: {}, misiones: {} };
     }
 }
 
@@ -458,6 +474,49 @@ function iniciarBot() {
         }
     }, 10000);
 
+    // ============ AVISOS DE MISIONES (servidor nuevo) ============
+    // Un solo aviso por misión, a las 21h 30min de haberla tirado, que etiqueta a quien la tiró
+    setInterval(async () => {
+        try {
+            const datos = cargarDatos();
+            const ahora = Date.now();
+            const pendientes = [];
+
+            for (const [userId, mias] of Object.entries(datos.misiones || {})) {
+                for (const nombre of MISIONES) {
+                    const m = mias[nombre];
+
+                    if (!m || !m.activa || m.avisado || !m.canal) continue;
+                    if (ahora < m.aviso) continue;
+
+                    m.avisado = true;
+                    pendientes.push({ userId, nombre, canalId: m.canal, falta: m.proximo - ahora });
+                }
+            }
+
+            if (pendientes.length === 0) return;
+
+            guardarDatos(datos);
+
+            for (const { userId, nombre, canalId, falta } of pendientes) {
+                const texto = falta > 0
+                    ? `<@${userId}> Pasadas 21h 30min de ${nombre}: en ${formatearTiempo(falta)} ya puedes volver a hacerlo.`
+                    : `<@${userId}> ${nombre}: ya puedes volver a hacerlo.`;
+
+                try {
+                    await enviarACanal(canalId, { content: texto, allowedMentions: { users: [userId] } });
+                    console.log(`[aviso] mision ${nombre} enviada a ${userId}`);
+                } catch (e) {
+                    console.error(`No pude avisar de la mision ${nombre} en el canal ${canalId}:`, e.message);
+                }
+
+                await esperar(1000);
+            }
+        } catch (e) {
+            console.error('[intervalo misiones] Error:', e);
+        }
+    }, 10000);
+
     // ============ AVISOS DE COSECHA Y DUPLICADOS ============
     // Los avisos normales etiquetan al usuario que tiró el comando
     // El último aviso de la cosecha etiqueta a everyone
@@ -497,14 +556,14 @@ function iniciarBot() {
                 const horas = (n * conf.cadaMs) / 3600000;
 
                 let mensaje;
-                if (nombre === 'cosecha') {
+                if (esUltimo && conf.everyoneAlFinal) {
                     mensaje = {
                         content: `@everyone Aviso ${n}/${conf.veces} para ir a cosechar (han pasado ${horas}h)`,
                         allowedMentions: { parse: ['everyone'] }
                     };
                 } else if (conf.veces > 1) {
                     mensaje = {
-                        content: `<@${userId}> Aviso ${n}/${conf.veces} ${conf.de} (han pasado ${horas}h)`,
+                        content: `<@${userId}> Aviso ${n}/${conf.veces} para ir a cosechar (han pasado ${horas}h)`,
                         allowedMentions: { users: [userId] }
                     };
                 } else {
@@ -547,6 +606,26 @@ client.on('messageCreate', (message) => {
     if (tieneBang) {
         const userId = message.author.id;
 
+        // !COMANDOS en el servidor nuevo: solo se enseñan las misiones
+        if (cmd === 'comandos' && SERVIDOR_MISIONES && misionesPermitidas(message)) {
+            return message.reply(`
+**🎯 MISIONES**
+
+\`!setas\` - Setas
+\`!casa\` - Casa
+\`!bici\` - Bici
+\`!carrera\` - Carrera
+\`!farmacia\` - Farmacia
+\`!tumbas\` - Tumbas
+\`!rabino\` - Rabino
+
+**📊 OTROS COMANDOS**
+
+\`!misiones\` - Muestra el estado de tus misiones y sus cooldowns.
+\`!clear nombre\` - Cancela el temporizador de una misión.
+            `);
+        }
+
         // !COMANDOS
         if (cmd === 'comandos') {
             return message.reply(`
@@ -574,6 +653,56 @@ client.on('messageCreate', (message) => {
 \`!clear nombre\` - Cancela el temporizador de un robo.
 
             `);
+        }
+
+        // ---------- MISIONES (servidor nuevo, personales) ----------
+        if (misionesPermitidas(message)) {
+
+            // !MISIONES (también !mision): solo salen las tuyas
+            if (cmd === 'misiones' || cmd === 'mision') {
+                const mias = (cargarDatos().misiones || {})[userId] || {};
+                const ahora = Date.now();
+
+                const lineas = MISIONES.map(nombre => {
+                    const m = mias[nombre];
+                    const hora = m && m.tirado ? ` | tirado ${formatearHora(m.tirado)}` : '';
+
+                    if (!m || !m.activa || !m.proximo || ahora >= m.proximo) {
+                        return `✅ ${nombre}: Disponible${hora}`;
+                    }
+
+                    return `❌ ${nombre}: CD ${formatearTiempo(m.proximo - ahora)}${hora}`;
+                });
+
+                return message.reply(lineas.join('\n'));
+            }
+
+            // !SETAS, !CASA, !BICI, !CARRERA, !FARMACIA, !TUMBAS, !RABINO
+            if (MISIONES.includes(cmd)) {
+                const datos = cargarDatos();
+                if (!datos.misiones) datos.misiones = {};
+
+                const mias = datos.misiones[userId] || {};
+                const previo = mias[cmd];
+                const yaActivo = previo && previo.activa && Date.now() < previo.proximo;
+                const ahora = Date.now();
+
+                mias[cmd] = {
+                    tirado: ahora,
+                    proximo: ahora + MISION_COOLDOWN_MS,
+                    aviso: ahora + MISION_AVISO_MS,
+                    avisado: false,
+                    activa: true,
+                    canal: message.channel.id
+                };
+
+                datos.misiones[userId] = mias;
+                guardarDatos(datos);
+
+                return message.reply(yaActivo
+                    ? `Hecho ✅ ${cmd}. Reinicio el contador, te aviso en 21h 30min`
+                    : `En 21h 30min te aviso para ${cmd}. Cuando lo vuelvas a hacer tira !${cmd} otra vez, o !clear ${cmd} para cancelar.`);
+            }
         }
 
         // !ROBOS (compartido: salen los robos de todo el servidor)
@@ -618,6 +747,23 @@ client.on('messageCreate', (message) => {
         // !CLEAR NOMBRE
         if (cmd.startsWith('clear ')) {
             const nombre = nombreReal(cmd.slice(6).trim().replace(/^!/, ''));
+
+            // Misiones: son personales
+            if (MISIONES.includes(nombre) && misionesPermitidas(message)) {
+                const datos = cargarDatos();
+                const m = ((datos.misiones || {})[userId] || {})[nombre];
+
+                if (!m || !m.activa) {
+                    return message.reply(`${nombre} ya estaba parado`);
+                }
+
+                m.activa = false;
+                guardarDatos(datos);
+
+                return message.reply(
+                    `El temporizador de !${nombre} se ha eliminado, tíralo de nuevo para que funcione`
+                );
+            }
 
             const todos = [
                 ...Object.keys(ROBOS),
