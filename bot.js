@@ -64,19 +64,16 @@ const ALIAS = {
     cosechado: 'cosecha'
 };
 
-// ================== MISIONES (servidor nuevo, completamente aparte) ==================
-// Son PERSONALES: cada miembro tiene las suyas.
+// ================== MISIONES ==================
+// Son PERSONALES: cada miembro tiene las suyas. Funcionan en todos los servidores.
 // El cooldown real es de 22 horas, pero el aviso sale a las 21h 30min y etiqueta a quien la tiró (1 sola vez).
 const MISIONES = ['setas', 'casa', 'bici', 'carrera', 'farmacia', 'tumbas', 'rabino'];
 const MISION_COOLDOWN_MS = 22 * 60 * 60 * 1000;
 const MISION_AVISO_MS = (21 * 60 + 30) * 60 * 1000;
 
-// ID del servidor nuevo. Si lo pones, las misiones SOLO funcionan en ese servidor
-// (y allí !comandos enseña solo las misiones). Si lo dejas vacío, funcionan en todos.
-const SERVIDOR_MISIONES = '';
-
-function misionesPermitidas(message) {
-    return !SERVIDOR_MISIONES || Boolean(message.guild && message.guild.id === SERVIDOR_MISIONES);
+// Las misiones funcionan en todos los servidores
+function misionesPermitidas() {
+    return true;
 }
 
 // Nombres antiguos
@@ -221,9 +218,9 @@ async function upstash(comando) {
     return json.result;
 }
 
-// Estructura: { usuarios: { id: { cosecha, duplicado... } }, robos: { gun: {...}, weedrun: {...} } }
+// Estructura: { usuarios: { id: { cosecha, duplicado... } }, robos: { gun: {...}, weedrun: {...} }, misiones: { id: { setas: {...} } } }
 // Los robos y temporizadores son COMPARTIDOS por todo el servidor.
-// Cosecha y duplicados siguen siendo de cada usuario.
+// Cosecha, duplicados y misiones son de cada usuario.
 function normalizarDatos(d) {
     const usuarios = (d && d.usuarios) || {};
     const robos = (d && d.robos) || {};
@@ -474,7 +471,7 @@ function iniciarBot() {
         }
     }, 10000);
 
-    // ============ AVISOS DE MISIONES (servidor nuevo) ============
+    // ============ AVISOS DE MISIONES ============
     // Un solo aviso por misión, a las 21h 30min de haberla tirado, que etiqueta a quien la tiró
     setInterval(async () => {
         try {
@@ -606,26 +603,6 @@ client.on('messageCreate', (message) => {
     if (tieneBang) {
         const userId = message.author.id;
 
-        // !COMANDOS en el servidor nuevo: solo se enseñan las misiones
-        if (cmd === 'comandos' && SERVIDOR_MISIONES && misionesPermitidas(message)) {
-            return message.reply(`
-**🎯 MISIONES**
-
-\`!setas\` - Setas
-\`!casa\` - Casa
-\`!bici\` - Bici
-\`!carrera\` - Carrera
-\`!farmacia\` - Farmacia
-\`!tumbas\` - Tumbas
-\`!rabino\` - Rabino
-
-**📊 OTROS COMANDOS**
-
-\`!misiones\` - Muestra el estado de tus misiones y sus cooldowns.
-\`!clear nombre\` - Cancela el temporizador de una misión.
-            `);
-        }
-
         // !COMANDOS
         if (cmd === 'comandos') {
             return message.reply(`
@@ -651,11 +628,32 @@ client.on('messageCreate', (message) => {
 **📊 OTROS COMANDOS**
 \`!robos\` - Muestra el estado de todos los robos y sus cooldowns.
 \`!clear nombre\` - Cancela el temporizador de un robo.
+\`!comandos2\` - Muestra las misiones.
 
             `);
         }
 
-        // ---------- MISIONES (servidor nuevo, personales) ----------
+        // !COMANDOS2: misiones
+        if (cmd === 'comandos2') {
+            return message.reply(`
+**🎯 MISIONES**
+
+\`!setas\` - Setas
+\`!casa\` - Casa
+\`!bici\` - Bici
+\`!carrera\` - Carrera
+\`!farmacia\` - Farmacia
+\`!tumbas\` - Tumbas
+\`!rabino\` - Rabino
+
+**📊 OTROS COMANDOS**
+
+\`!misiones\` - Muestra el estado de tus misiones y sus cooldowns.
+\`!clear nombre\` - Cancela el temporizador de una misión.
+            `);
+        }
+
+        // ---------- MISIONES (personales) ----------
         if (misionesPermitidas(message)) {
 
             // !MISIONES (también !mision): solo salen las tuyas
