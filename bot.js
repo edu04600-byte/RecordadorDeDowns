@@ -17,24 +17,49 @@ const HORA_FIN_SESION = 12;
 //  1) a las 20:00 de la sesión en la que se acaba el cooldown
 //  2) a la hora exacta en la que se acaba (la misma hora a la que se tiró, 7 días después)
 const ROBOS = {
+    // ----- Robos -----
+    joyeria: 7,
     gun: 7,
-    mecanico: 7,
     pawnshop: 7,
-    subteraneo: 7,
+    maritimo: 7,
+    almacen: 7,
+
+    // ----- Quests -----
     ayawaska: 7,
-    yate: 7,
     portaaviones: 7,
-    obreros: 7
+    yate: 7,
+    moneda: 7,          // Moneda: Sede TheLost
+    stab: 7,            // Cajas: Stab City TheLost
+    elysian: 7,         // Elysian Field: Caja TheLost
+    cypress: 7,         // Cypress Flats: Caja TheLost
+    davis: 7,           // Davis Quartz: Caja TheLost
+    subteraneo: 7,
+    mercachifle: 7,
+    mecanico: 7,
+    obreros: 7,
+
+    // ----- Furgonetas (funcionan igual que !gun pero salen en !furgos, no en !robos) -----
+    tacticos: 7,        // Camión de Accesorio Tácticos
+    piezas: 7,          // Furgoneta de Piezas de Armas
+    cultivo: 7,         // Furgoneta de Cultivo
+    gruppe6: 7,         // Furgón Gruppe6
+    electronica: 7,     // Furgoneta de Electrónica
+    materiales: 7,      // Camión de Materiales
+    farmaceutico: 7,    // Camión Farmacéutico
+    municion: 7,        // Furgoneta de Munición
+    armeria: 7          // Furgoneta de Armería
 };
+
+// Cuáles de los de arriba son furgonetas (salen en !furgos)
+const FURGONETAS = ['tacticos', 'piezas', 'cultivo', 'gruppe6', 'electronica', 'materiales', 'farmaceutico', 'municion', 'armeria'];
 
 // Robos con temporizadores de horas exactas
 const TEMPORIZADORES = {
-    mercachifle: 24 * 60 * 60 * 1000,
-    bigtoni: 24 * 60 * 60 * 1000,
-    weedrun: 8 * 60 * 60 * 1000
+    weedrun: 4 * 60 * 60 * 1000,
+    bigtoni: 24 * 60 * 60 * 1000
 };
 
-// Avisos aparte (NO salen en !robos)
+// Avisos aparte (no salen en !robos, salvo el aéreo)
 const RECORDATORIOS = {
     cosecha: {
         cadaMs: 2 * 60 * 60 * 1000,
@@ -56,6 +81,14 @@ const RECORDATORIOS = {
         everyoneAlFinal: false,
         de: 'del duplicado de 2h',
         inicio: 'Duplicado de 2h iniciado. Te aviso en 2 horas.'
+    },
+    // Aéreo: PERSONAL (cada persona el suyo), cada 8 horas, etiqueta a quien lo tiró. Sale en !robos con tu estado
+    aereo: {
+        cadaMs: 8 * 60 * 60 * 1000,
+        veces: 1,
+        everyoneAlFinal: false,
+        de: 'del aéreo',
+        inicio: 'Aéreo iniciado. Te aviso en 8 horas.'
     }
 };
 
@@ -92,6 +125,10 @@ process.on('uncaughtException', (e) => {
 });
 
 // ================== FUNCIONES ==================
+function quitarAcentos(s) {
+    return String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+
 function esRobo(nombre) {
     return Object.prototype.hasOwnProperty.call(ROBOS, nombre);
 }
@@ -275,6 +312,16 @@ function normalizarDatos(d) {
 
             const actual = robos[nombre];
             if (!actual || (nuevo.tirado || 0) > (actual.tirado || 0)) robos[nombre] = nuevo;
+        }
+    }
+
+    // Si un temporizador antiguo pasa a ser robo de días (ej: mercachifle), se le añaden sus avisos
+    for (const nombre of Object.keys(ROBOS)) {
+        const r = robos[nombre];
+        if (r && r.proximo && r.aviso1 === undefined) {
+            r.aviso1 = aviso1De(r.proximo);
+            r.aviso1Enviado = Date.now() >= r.aviso1;
+            r.exactoEnviado = false;
         }
     }
 
@@ -597,7 +644,7 @@ client.on('messageCreate', (message) => {
 
     const texto = message.content.trim();
     const tieneBang = texto.startsWith('!');
-    const cmd = (tieneBang ? texto.slice(1) : texto).trim().toLowerCase();
+    const cmd = quitarAcentos((tieneBang ? texto.slice(1) : texto).trim().toLowerCase());
 
     // ================== COMANDOS DE ROBOS ==================
     if (tieneBang) {
@@ -606,30 +653,56 @@ client.on('messageCreate', (message) => {
         // !COMANDOS
         if (cmd === 'comandos') {
             return message.reply(`
-**📋 COMANDOS DE ROBOS**
-    
+**🚚 FURGONETAS**
+
+\`!tacticos\` - Camión de Accesorio Tácticos
+\`!piezas\` - Furgoneta de Piezas de Armas
+\`!cultivo\` - Furgoneta de Cultivo
+\`!gruppe6\` - Furgón Gruppe6
+\`!electronica\` - Furgoneta de Electrónica
+\`!materiales\` - Camión de Materiales
+\`!farmaceutico\` - Camión Farmacéutico
+\`!municion\` - Furgoneta de Munición
+\`!armeria\` - Furgoneta de Armería
+
+**📋 ROBOS**
+
+\`!joyeria\` - Joyería
 \`!gun\` - Gun Store
-\`!mecanico\` - Robo al mecanico del norte
-\`!pawnshop\` - Pawnshop
-\`!subteraneo\` - Subteraneo
+\`!pawnshop\` - PawnShop
+\`!maritimo\` - Maritimo
+\`!almacen\` - Almacén
+
+**🎯 QUESTS**
+
 \`!ayawaska\` - Ayawaska
-\`!yate\` - Yate
 \`!portaaviones\` - Portaaviones
+\`!yate\` - Yate
+\`!moneda\` - Moneda: Sede TheLost
+\`!stab\` - Cajas: Stab City TheLost
+\`!elysian\` - Elysian Field: Caja TheLost
+\`!cypress\` - Cypress Flats: Caja TheLost
+\`!davis\` - Davis Quartz: Caja TheLost
+\`!subteraneo\` - Subteraneo
+\`!mercachifle\` - Mercachifle
+\`!mecanico\` - Robo al mecanico del norte
 \`!obreros\` - Obreros
-\`!mercachifle\` - mercachifle
-\`!bigtoni\` - bigtoni
-\`!weedrun\` - weedrun
+\`!weedrun\` - Weedrun (cada 4h)
+\`!aereo\` - Aéreo (cada 8h, personal)
+\`!bigtoni\` - Bigtoni
 
 **🌱 AVISOS APARTE**
+
 \`!cosecha\` - Avisa cada 2h 4 veces
 \`!duplicado\` - Para el duplicado normal
 \`!duplicado2h\` - Para el duplicado de 2 horas
 
 **📊 OTROS COMANDOS**
-\`!robos\` - Muestra el estado de todos los robos y sus cooldowns.
+
+\`!robos\` - Estado de los robos y quests.
+\`!furgos\` - Estado de las furgonetas.
 \`!clear nombre\` - Cancela el temporizador de un robo.
 \`!comandos2\` - Muestra las misiones.
-
             `);
         }
 
@@ -703,13 +776,16 @@ client.on('messageCreate', (message) => {
             }
         }
 
-        // !ROBOS (compartido: salen los robos de todo el servidor)
-        if (cmd === 'robos') {
+        // !ROBOS y !FURGOS (compartidos: salen los de todo el servidor)
+        if (cmd === 'robos' || cmd === 'furgos') {
             const datos = cargarDatos();
             const robos = datos.robos || {};
             const ahora = Date.now();
+            const esFurgos = cmd === 'furgos';
 
-            const lineas = Object.keys(ROBOS).map(nombre => {
+            const nombres = Object.keys(ROBOS).filter(n => FURGONETAS.includes(n) === esFurgos);
+
+            const lineas = nombres.map(nombre => {
                 const r = robos[nombre];
                 const hora = r && r.tirado
                     ? ` | tirado ${formatearHora(r.tirado)}`
@@ -724,18 +800,32 @@ client.on('messageCreate', (message) => {
                 return `❌ ${nombre}: CD ${faltan} ${faltan === 1 ? 'día' : 'días'}${hora}`;
             });
 
-            // Temporizadores de horas
-            for (const [nombre, dur] of Object.entries(TEMPORIZADORES)) {
-                const t = robos[nombre];
+            if (!esFurgos) {
+                // Temporizadores de horas
+                for (const [nombre, dur] of Object.entries(TEMPORIZADORES)) {
+                    const t = robos[nombre];
 
-                const horaT = t && t.proximo
-                    ? ` | tirado ${formatearHora(t.proximo - dur)}`
+                    const horaT = t && t.proximo
+                        ? ` | tirado ${formatearHora(t.proximo - dur)}`
+                        : '';
+
+                    if (!t || !t.activa || !t.proximo || ahora >= t.proximo) {
+                        lineas.push(`✅ ${nombre}: Disponible${horaT}`);
+                    } else {
+                        lineas.push(`❌ ${nombre}: CD ${formatearTiempo(t.proximo - ahora)}${horaT}`);
+                    }
+                }
+
+                // Aéreo: es personal, aquí sale el tuyo
+                const a = (datos.usuarios[userId] || {}).aereo;
+                const horaA = a && a.proximo
+                    ? ` | tirado ${formatearHora(a.proximo - RECORDATORIOS.aereo.cadaMs)}`
                     : '';
 
-                if (!t || !t.activa || !t.proximo || ahora >= t.proximo) {
-                    lineas.push(`✅ ${nombre}: Disponible${horaT}`);
+                if (!a || !a.activa || !a.proximo || ahora >= a.proximo) {
+                    lineas.push(`✅ aereo: Disponible${horaA}`);
                 } else {
-                    lineas.push(`❌ ${nombre}: CD ${formatearTiempo(t.proximo - ahora)}${horaT}`);
+                    lineas.push(`❌ aereo: CD ${formatearTiempo(a.proximo - ahora)}${horaA}`);
                 }
             }
 
